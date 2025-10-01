@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Zombie Defense Tower</title>
+<style>
+  body {
+    margin: 0; background: #111;
+    color: #eee; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    display: flex; flex-direction: column; align-items: center; user-select: none;
+  }
+  canvas {
+    background: #222;
+    border: 3px solid #444;
+    margin-top: 20px;
+    display: block;
+  }
+  #ui {
+    max-width: 600px;
+    margin-top: 10px;
+    display: flex; justify-content: space-around;
+    width: 100%;
+  }
+  button, .upgrade-btn {
+    background: #007700;
+    border: none; border-radius: 6px;
+    padding: 10px 15px;
+    color: #cfc;
+    font-weight: bold;
+    cursor: pointer;
+    transition: background 0.3s;
+  }
+  button:hover, .upgrade-btn:hover {
+    background: #00cc00;
+  }
+  .upgrade-btn:disabled {
+    background: #444;
+    cursor: default;
+    color: #666;
+  }
+  #stats {
+    margin-top: 10px;
+    max-width: 600px;
+    font-size: 1.1em;
+    background: #222;
+    padding: 12px;
+    border-radius: 8px;
+    box-shadow: 0 0 8px #0c0;
+  }
+  h1 {
+    margin-top: 20px;
+    color: #0f0;
+    text-shadow: 0 0 6px #0f0;
+  }
+</style>
+</head>
+<body>
+
+<h1>🧟 Zombie Defense Tower</h1>
+<canvas id="game" width="600" height="400"></canvas>
+
+<div id="ui">
+  <div>
+    <button id="startBtn">Start Level</button>
+  </div>
+  <div>
+    <button class="upgrade-btn" id="upgradeDamageBtn">Upgrade Damage (Cost: <span id="damageCost">50</span>)</button>
+  </div>
+  <div>
+    <button class="upgrade-btn" id="upgradeFireRateBtn">Upgrade Fire Rate (Cost: <span id="fireRateCost">70</span>)</button>
+  </div>
+  <div>
+    <button class="upgrade-btn" id="upgradeRangeBtn">Upgrade Range (Cost: <span id="rangeCost">60</span>)</button>
+  </div>
+</div>
+
+<div id="stats">
+  <div>Level: <span id="levelDisplay">1</span></div>
+  <div>Lives: <span id="livesDisplay">10</span></div>
+  <div>Gold: <span id="goldDisplay">100</span></div>
+  <div>Enemies Remaining: <span id="enemiesLeftDisplay">0</span></div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // Game State
+  let level = 1;
+  let lives = 10;
+  let gold = 100;
+  let enemies = [];
+  let enemiesToSpawn = 0;
+  let enemiesLeft = 0;
+  let gameRunning = false;
+
+  // Tower stats & upgrades
+  let tower = {
+    x: canvas.width / 2,
+    y: canvas.height - 50,
+    damage: 20,
+    fireRate: 1000, // ms between shots
+    range: 150,
+    lastShotTime: 0,
+  };
+
+  let upgrades = {
+    damage: { level: 0, baseCost: 50 },
+    fireRate: { level: 0, baseCost: 70 },
+    range: { level: 0, baseCost: 60 },
+  };
+
+  // Enemy types
+  const zombieTypes = [
+    { name: 'Walker', speed: 0.7, maxHp: 50, reward: 10, color: '#6B8E23' },
+    { name: 'Runner', speed: 1.2, maxHp: 30, reward: 15, color: '#9ACD32' },
+    { name: 'Tank', speed: 0.4, maxHp: 120, reward: 30, color: '#556B2F' },
+  ];
+
+  // Path points (straight line from top to tower)
+  const path = [
+    { x: canvas.width / 2, y: -20 },
+    { x: canvas.width / 2, y: canvas.height - 50 }
+  ];
+
+  // Projectiles
+  let projectiles = [];
+
+  // Utils
+  function distance(x1, y1, x2, y2) {
+    return Math.hypot(x2 - x1, y2 - y1);
+  }
+
+  // Enemy Class
+  class Enemy {
+    constructor(type) {
+      this.type = type;
+      this.x = path[0].x;
+      this.y = path[0].y;
+      this.hp = type.maxHp;
+      this.speed = type.speed;
+      this.reward = type.reward;
+      this.color = type.color;
+      this.pathIndex = 0;
+    }
+
+    update(dt) {
+      // Move down path toward tower
+      let target = path[1];
+      let dx = target.x - this.x;
+      let dy = target.y - this.y;
+      let dist = Math.hypot(dx, dy);
+
+      if (dist < this.speed * dt) {
+        // Reached tower
+        this.x = target.x;
+        this.y = target.y;
+        lives--;
+        enemiesLeft--;
+        return 'dead';
+      } else {
+        this.x += (dx / dist) * this.speed * dt;
+        this.y += (dy / dist) * this.speed * dt;
+      }
+    }
+
+    draw(ctx) {
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, 15, 0, Math.PI * 2);
+      ctx.fill();
+
+      // HP Bar
+      ctx.fillStyle = '#f00';
+      ctx.fillRect(this.x - 15, this.y - 25, 30, 5);
+      ctx.fillStyle = '#0f0';
+      ctx.fillRect(this.x - 15, this.y - 25, 30 * (this.hp / this.type.maxHp), 5);
+    }
+  }
+
+  // Projectile class
+  class Projectile {
+    constructor(x, y, target) {
+      this.x = x;
+      this.y = y;
+      this.target = target;
+      this.speed = 6;
+      this.damage = tower.damage;
+      this.dead = false;
+    }
+
+    update(dt) {
+      if (this.target.hp <= 0) {
+        this.dead = true;
+        return;
+      }
+
+      let dx = this.target.x - this.x;
+      let dy = this.target.y - this.y;
+      let dist = Math.hypot(dx, dy);
+
+      if (dist < this.speed * dt) {
+        // Hit target
+        this.target.hp -= this.damage;
+        this.dead = true;
+        if (this.target.hp <= 0) {
+          gold += this.target.reward;
+          enemiesLeft--;
+          enemies.splice(enemies.indexOf(this.target), 1);
+        }
+      } else {
+        this.x += (dx / dist) * this.speed * dt;
+        this.y += (dy / dist) * this.speed * dt;
+      }
+    }
+
+    draw(ctx) {
+      ctx.fillStyle = '#00ff00';
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Spawn enemies for the level
+  function spawnEnemies() {
+    enemiesToSpawn = Math.min(5 + level * 3, 50);
+    enemiesLeft = enemiesToSpawn;
+
+    for (let i = 0; i < enemiesToSpawn; i++) {
+      // Choose random enemy type weighted by level
+      let typeIndex;
+      if (level < 3) typeIndex = 0;
+      else if (level < 6) typeIndex = Math.random() < 0.7 ? 0 : 1;
+      else typeIndex = Math.random() < 0.5 ? 1 : 2;
+
+      setTimeout(() => {
+        if (gameRunning) enemies.push(new Enemy(zombieTypes[typeIndex]));
+      }, i * 1200);
+    }
+  }
+
+  // Tower shooting logic
+  function towerShoot(time) {
+    if (!gameRunning) return;
+
+    if (time - tower.lastShotTime > tower.fireRate) {
+      // Find closest enemy in range
+      let closestEnemy = null;
+      let closestDist = tower.range + 1;
+      for (const enemy of enemies) {
+        const dist = distance(tower.x, tower.y, enemy.x, enemy.y);
+        if (dist < tower.range && dist < closestDist) {
+          closestEnemy = enemy;
+          closestDist = dist;
+        }
+      }
+      if (closestEnemy) {
+        projectiles.push(new Projectile(tower.x, tower.y, closestEnemy));
+        tower.lastShotTime = time;
+      }
+    }
+  }
+
+  // Upgrade button costs
+  function getUpgradeCost(type) {
+    const baseCosts = { damage: 50, fireRate: 70, range: 60 };
+    const level = upgrades[type].level;
+    return Math.floor(baseCosts[type] * Math.pow(1.5, level));
+  }
+
+  // Apply upgrade effects
+  function applyUpgrade(type) {
+    const cost = getUpgradeCost(type);
+    if (gold >= cost) {
+      gold -= cost;
+      upgrades[type].level++;
+      if (type === 'damage') {
+        tower.damage += 5;
+      } else if (type === 'fireRate') {
+        tower.fireRate = Math.max(300, tower.fireRate - 100);
+      } else if (type === 'range') {
+        tower.range += 20;
+      }
+      updateUI();
+    } else {
+      alert('Not enough gold!');
+    }
+  }
+
+  // Update UI elements
+  function updateUI() {
+    document.getElementById('levelDisplay').textContent = level;
+    document.getElementById('livesDisplay').textContent = lives;
+    document.getElementById('goldDisplay').textContent = gold;
+    document.getElementById('enemiesLeftDisplay').textContent = enemiesLeft;
+
+    document.getElementById('damageCost').textContent = getUpgradeCost('damage');
+    document.getElementById('fireRateCost').textContent = getUpgradeCost('fireRate');
+    document.getElementById('rangeCost').textContent = getUpgradeCost('range');
+
+    document.querySelectorAll('.upgrade-btn').forEach(btn => {
+      const id = btn.id;
+      if (id.includes('Damage')) btn.disabled = gold < getUpgradeCost('damage');
+      else if (id.includes('FireRate')) btn.disabled = gold < getUpgradeCost('fireRate');
+      else if (id.includes('Range')) btn.disabled = gold < getUpgradeCost('range');
+    });
+  }
+
+  // Game loop
+  let lastTime = 0;
+  function gameLoop(time = 0) {
+    if (!lastTime) lastTime = time;
+    const dt = (time - lastTime) / 16; // scale movement with frame time (approx 60fps)
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Draw tower
+    ctx.fillStyle = '#00ff00';
+    ctx.beginPath();
+    ctx.arc(tower.x, tower.y, 25, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Draw tower range circle
+    ctx.strokeStyle = 'rgba(0, 255, 0, 0.3)';
+    ctx.beginPath();
+    ctx.arc(tower.x, tower.y, tower.range, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Update & draw enemies
+    enemies.forEach(enemy => {
+      const result = enemy.update(dt);
+      if (result === 'dead') {
+        enemies.splice(enemies.indexOf(enemy), 1);
+        if (lives <= 0) {
+          alert('Game Over! You survived until level ' + level);
+          resetGame();
+          return;
+        }
+      }
+      enemy.draw(ctx);
+    });
+
+    // Update & draw projectiles
+    projectiles.forEach(proj => {
+      proj.update(dt);
+      proj.draw(ctx);
+    });
+    // Remove dead projectiles
+    projectiles = projectiles.filter(p => !p.dead);
+
+    towerShoot(time);
+
+    updateUI();
+
+    // Check level completion
+    if (gameRunning && enemiesLeft === 0 && enemies.length === 0) {
+      gameRunning = false;
+      level++;
+      lives = Math.min(lives + 2, 10); // Bonus lives per level
+      gold += level * 20; // Reward gold
+      alert('Level ' + (level - 1) + ' complete! Get ready for level ' + level);
+      updateUI();
+    }
+
+    lastTime = time;
+    if (gameRunning) requestAnimationFrame(gameLoop);
+  }
+
+  // Start new level
+  function startLevel() {
+    if (gameRunning) return;
+    gameRunning = true;
+    spawnEnemies();
+    projectiles = [];
+    lastTime = 0;
+    gameLoop();
+  }
+
+  // Reset game
+  function resetGame() {
+    level = 1;
+    lives = 10;
+    gold = 100;
+    enemies = [];
+    projectiles = [];
+    gameRunning = false;
+    updateUI();
+  }
+
+  // Button events
+  document.getElementById('startBtn').addEventListener('click', () => {
+    startLevel();
+  });
+
+  document.getElementById('upgradeDamageBtn').addEventListener('click', () => {
+    applyUpgrade('damage');
+  });
+  document.getElementById('upgradeFireRateBtn').addEventListener('click', () => {
+    applyUpgrade('fireRate');
+  });
+  document.getElementById('upgradeRangeBtn').addEventListener('click', () => {
+    applyUpgrade('range');
+  });
+
+  resetGame();
+
+})();
+</script>
+
+</body>
+</html>
